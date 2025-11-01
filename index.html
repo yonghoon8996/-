@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>티켓 충전 계산기</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+    body{max-width:780px;margin:28px auto;padding:18px;border:1px solid #eee;border-radius:12px}
+    h1{font-size:20px;margin:6px 0 10px}
+    label{display:block;margin-top:10px}
+    input,select,button{font-size:15px;padding:8px;border-radius:8px;border:1px solid #ddd}
+    .row{display:flex;gap:8px;align-items:center}
+    .muted{color:#666;font-size:13px}
+    .result{margin-top:14px;padding:12px;border-radius:8px;background:#f9f9f9}
+    pre{white-space:pre-wrap;word-break:break-word}
+    .ticket-list{margin-top:8px}
+    button.primary{background:#111;color:#fff;border:0}
+    .small{font-size:13px;padding:6px 8px}
+  </style>
+</head>
+<body>
+  <h1>티켓 충전 계산기 (최대 10개, 30분당 1개)</h1>
+  <p class="muted">현재 티켓 수와 충전 중인 티켓의 남은 시간을 입력하면 언제 가득 차는지 정확히 계산해줍니다.</p>
+
+  <label>현재 티켓 수 (0~10)
+    <div class="row" style="margin-top:6px">
+      <input id="currentTickets" type="number" min="0" max="10" value="3" style="width:110px">
+    </div>
+  </label>
+
+  <label style="margin-top:10px">충전 중인 티켓 남은 시간 (분)
+    <div class="row" style="margin-top:6px">
+      <input id="remainingMinutes" type="number" min="0" max="30" value="0" style="width:110px">
+      <span class="muted">※ 0~30분 (0이면 다음 티켓이 막 시작된 상태)</span>
+    </div>
+  </label>
+
+  <label style="margin-top:10px">기준 시간
+    <div class="row" style="margin-top:6px">
+      <button id="useNow" class="small">현재 시간 사용</button>
+      <input id="manualTime" type="datetime-local" style="flex:1">
+    </div>
+  </label>
+
+  <div style="margin-top:12px">
+    <button id="calc" class="primary">계산하기</button>
+    <button id="reset" class="small">초기화</button>
+  </div>
+
+  <div id="output" class="result" aria-live="polite" style="display:none">
+    <div id="summary"></div>
+    <div id="targetTime" style="margin-top:8px;font-weight:600"></div>
+    <div id="countdown" style="margin-top:8px;color:#333"></div>
+    <div id="nextTickets" class="ticket-list"></div>
+    <div style="margin-top:10px">
+      <button id="copyBtn" class="small">결과 복사</button>
+      <button id="openCalendar" class="small">캘린더에 추가(파일 다운로드)</button>
+    </div>
+  </div>
+
+  <script>
+    const maxTickets = 10;
+    const minutesPerTicket = 30;
+
+    const currentTicketsInput = document.getElementById('currentTickets');
+    const remainingMinutesInput = document.getElementById('remainingMinutes');
+    const manualTimeInput = document.getElementById('manualTime');
+    const useNowBtn = document.getElementById('useNow');
+    const calcBtn = document.getElementById('calc');
+    const resetBtn = document.getElementById('reset');
+    const output = document.getElementById('output');
+    const summary = document.getElementById('summary');
+    const targetTimeEl = document.getElementById('targetTime');
+    const countdownEl = document.getElementById('countdown');
+    const nextTicketsEl = document.getElementById('nextTickets');
+    const copyBtn = document.getElementById('copyBtn');
+    const openCalendarBtn = document.getElementById('openCalendar');
+
+    let countdownTimer = null;
+
+    function pad(n){return String(n).padStart(2,'0')}
+    function formatKR(d){
+      return d.getFullYear()+"년 "+pad(d.getMonth()+1)+"월 "+pad(d.getDate())+"일 " + pad(d.getHours()) + "시 " + pad(d.getMinutes()) + "분 " + pad(d.getSeconds()) + "초";
+    }
+
+    useNowBtn.addEventListener('click',()=>{ manualTimeInput.value = ''; manualTimeInput.placeholder = '브라우저 현재시간 사용'; });
+
+    calcBtn.addEventListener('click',()=>{
+      const cur = parseInt(currentTicketsInput.value,10);
+      const remMins = parseInt(remainingMinutesInput.value,10);
+      
+      if (isNaN(cur) || cur<0 || cur>maxTickets){ 
+        alert('현재 티켓 수는 0에서 10 사이의 정수여야 합니다.'); 
+        return; 
+      }
+      
+      if (isNaN(remMins) || remMins<0 || remMins>30){ 
+        alert('남은 시간은 0에서 30 사이의 정수여야 합니다.'); 
+        return; 
+      }
+
+      const now = manualTimeInput.value ? new Date(manualTimeInput.value) : new Date();
+      if (manualTimeInput.value && isNaN(now.getTime())){ 
+        alert('유효한 날짜/시간을 입력해주세요.'); 
+        return; 
+      }
+
+      const remaining = Math.max(0, maxTickets - cur);
+
+      if (remaining===0 && remMins===0){
+        output.style.display='block';
+        summary.textContent = '이미 티켓이 가득 찼습니다.';
+        targetTimeEl.textContent = '';
+        countdownEl.textContent = '';
+        nextTicketsEl.innerHTML = '';
+        return;
+      }
+
+      // 충전 중인 티켓의 남은 시간을 계산에 포함
+      const addedMs = (remaining * minutesPerTicket + remMins) * 60 * 1000;
+      const target = new Date(now.getTime() + addedMs);
+
+      let summaryText = `현재시간: ${formatKR(now)} — 현재 티켓: ${cur}개`;
+      if (remMins > 0) {
+        const nextTicketTime = new Date(now.getTime() + remMins * 60 * 1000);
+        summaryText += ` (충전 중인 티켓 ${remMins}분 후 완성: ${formatKR(nextTicketTime)})`;
+      }
+      summaryText += ` — 남은 충전: ${remaining}개`;
+      
+      summary.textContent = summaryText;
+      targetTimeEl.textContent = `모두 충전되는 시간: ${formatKR(target)} (로컬 시간)`;
+
+      // next ticket times
+      let listHtml = '<strong>다음 충전 시간들 (각 티켓이 채워지는 시점)</strong><ul>';
+      
+      // 첫 번째 티켓 (충전 중인 티켓)
+      if (remMins > 0) {
+        const t = new Date(now.getTime() + remMins * 60 * 1000);
+        listHtml += `<li>충전 중인 티켓: ${formatKR(t)} (${remMins}분 후)</li>`;
+      }
+      
+      // 나머지 티켓들
+      for (let i=1;i<=remaining;i++){
+        const t = new Date(now.getTime() + (remMins + i * minutesPerTicket) * 60 * 1000);
+        listHtml += `<li>${i}번째 새 티켓: ${formatKR(t)}</li>`;
+      }
+      listHtml += '</ul>';
+      nextTicketsEl.innerHTML = listHtml;
+
+      // countdown
+      if (countdownTimer) clearInterval(countdownTimer);
+      function updateCountdown(){
+        const now2 = new Date();
+        const diff = target.getTime() - now2.getTime();
+        if (diff<=0){
+          countdownEl.textContent = '지금 충전 완료 🎉';
+          clearInterval(countdownTimer);
+          return;
+        }
+        const s = Math.floor(diff/1000);
+        const days = Math.floor(s / (3600*24));
+        const hours = Math.floor((s % (3600*24)) / 3600);
+        const mins = Math.floor((s % 3600) / 60);
+        const secs = s % 60;
+        countdownEl.textContent = `남은 시간: ${days}일 ${pad(hours)}시 ${pad(mins)}분 ${pad(secs)}초`;
+      }
+      updateCountdown();
+      countdownTimer = setInterval(updateCountdown, 1000);
+
+      output.style.display = 'block';
+
+      // copy
+      copyBtn.onclick = ()=>{
+        const text = `${summary.textContent}\n${targetTimeEl.textContent}\n${countdownEl.textContent}`;
+        navigator.clipboard.writeText(text).then(()=>{ alert('결과가 복사되었습니다.'); }).catch(()=>{ alert('복사에 실패했습니다. 브라우저가 복사 기능을 차단했을 수 있습니다.'); });
+      }
+
+      // calendar download
+      openCalendarBtn.onclick = ()=>{
+        const uid = 'ticket-calc-' + Date.now();
+        const dtstamp = new Date().toISOString().replace(/[-:]/g,'').split('.')[0] + 'Z';
+        const dtstart = now.toISOString().replace(/[-:]/g,'').split('.')[0] + 'Z';
+        const dtend = target.toISOString().replace(/[-:]/g,'').split('.')[0] + 'Z';
+        const title = encodeURIComponent('티켓 충전 완료');
+        const description = encodeURIComponent(`티켓이 모두 충전됩니다. 현재 티켓: ${cur} → ${maxTickets}`);
+        const ics = `BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//TicketCalc//EN\nBEGIN:VEVENT\nUID:${uid}\nDTSTAMP:${dtstamp}\nDTSTART:${dtend}\nDTEND:${dtend}\nSUMMARY:티켓 충전 완료\nDESCRIPTION:${description}\nEND:VEVENT\nEND:VCALENDAR`;
+        const blob = new Blob([ics],{type:'text/calendar'});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'ticket_full.ics';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(()=>{ URL.revokeObjectURL(url); a.remove(); }, 1500);
+      }
+
+    });
+
+    resetBtn.addEventListener('click',()=>{
+      currentTicketsInput.value = 3;
+      remainingMinutesInput.value = 0;
+      manualTimeInput.value = '';
+      output.style.display='none';
+      if (countdownTimer) clearInterval(countdownTimer);
+    });
+  </script>
+</body>
+</html>
